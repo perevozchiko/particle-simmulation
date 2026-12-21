@@ -1,0 +1,58 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#07090f">
+<title>Grainfall: 100,000 particles in your browser</title>
+<meta name="claude:search" content="A falling-sand particle sandbox that runs in the browser: over 100,000 grains of sand, water, fire, oil, lava, wood, plants and gunpowder simulated in C++ compiled to WebAssembly. Draw with the mouse or a finger, watch a wooden hut burn and explode, sand blocks crash into a lake and water hiss on lava. Live counters show frames per second, particle count and milliseconds per simulation step.">
+<meta name="description" content="Over 100,000 particles of sand, water, fire and lava, simulated in C++ and WebAssembly. Draw with your mouse or finger. Nothing to install.">
+<meta property="og:title" content="Grainfall: 100,000 particles in your browser">
+<meta property="og:description" content="Sand, water, fire and lava simulated in C++ and WebAssembly. Draw with your mouse or finger.">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 32 32%22%3E%3Crect width=%2232%22 height=%2232%22 rx=%227%22 fill=%22%2307090f%22/%3E%3Cpath d=%22M4 26c4-6 8-9 12-9s8 3 12 9z%22 fill=%22%23e6b56f%22/%3E%3Ccircle cx=%2216%22 cy=%2211%22 r=%225%22 fill=%22%23ff8a2a%22/%3E%3C/svg%3E">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<main class="app">
+  <div class="stage" id="stage">
+    <canvas id="view" aria-label="Particle sandbox. Drag to draw the selected material."></canvas>
+    <div class="hud">
+      <div class="brand">
+        <div><b>Grainfall</b><span>C++ → WebAssembly</span></div>
+        <button id="info" type="button" aria-expanded="false" aria-controls="about" title="How it works">?</button>
+      </div>
+      <dl class="stats" id="stats">
+        <div><dt>FPS</dt><dd id="fps">–</dd></div>
+        <div><dt>Particles</dt><dd id="count">–</dd></div>
+        <div><dt>Step</dt><dd id="ms">–</dd></div>
+        <div class="wide"><dt>Active chunks</dt><dd id="chunks">–</dd></div>
+      </dl>
+    </div>
+    <p class="hint" id="hint">Drag to draw. Pick a material below.</p>
+    <p class="error" id="error" hidden></p>
+  </div>
+  <nav class="bar" aria-label="Tools">
+    <div class="mats" id="mats" role="radiogroup" aria-label="Material"></div>
+    <div class="tools">
+      <label class="size" title="Brush size">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/></svg>
+        <input id="brush" type="range" min="1" max="30" value="7" aria-label="Brush size">
+      </label>
+      <button id="pause" type="button" aria-pressed="false" title="Pause (Space)">Pause</button>
+      <button id="storm" type="button" title="Pour sand across the whole sky (S)">Sand storm</button>
+      <button id="reset" type="button" title="New scene (R)">New scene</button>
+      <button id="clear" type="button" title="Empty the world (C)">Clear</button>
+    </div>
+  </nav>
+  <aside class="about" id="about" hidden>
+    <h2>How it works</h2>
+    <p>The whole world is one grid of 32-bit cells, simulated in C++ and compiled to WebAssembly with plain clang: no Emscripten, no libc, no allocator. Each cell packs its material, colour shade, life and a frame tag into one word, so moving a grain is a single swap.</p>
+    <p>The grid is split into 32×32 chunks, and only chunks where something changed last frame are simulated. A settled pile costs nothing, so the budget goes to the fire and the falling sand. The counter above shows how many chunks are awake.</p>
+    <p>Fire, embers and lava also write into a quarter-resolution light map that is blurred in C++ and added on the GPU, which gives the glow. Everything runs on one thread, with no server.</p>
+    <p class="keys">Keys: 1–9 and 0 pick a material, Space pauses, S starts a sand storm, R makes a new scene, C clears, [ and ] change the brush.</p>
+    <button type="button" id="aboutClose">Close</button>
+  </aside>
+</main>
+<script src="app.js"></script>
+</body>
+</html>
