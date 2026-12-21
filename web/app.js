@@ -1,7 +1,12 @@
 // Grainfall front end: loads the C++ simulation (sim.wasm), draws its cell
 // buffer with WebGL, and turns pointer input into brush strokes.
 {
+  // Tools have negative ids; materials use the simulation's material ids.
+  const METEOR = -1, BOMB = -2, THROW = -3;
   const MATS = [
+    { id: METEOR, name: 'Meteor', color: 'radial-gradient(circle at 40% 40%,#fff6c8,#ff8a2a 55%,#7a1d05)' },
+    { id: BOMB,   name: 'Bomb',   color: 'radial-gradient(circle at 35% 35%,#8a8f9c,#1b1d24 70%)' },
+    { id: THROW,  name: 'Throw',  color: 'linear-gradient(135deg,#e2b673 0 40%,#2f7fe0 40% 70%,#ff8a2a 70%)' },
     { id: 4,  name: 'Sand',   color: '#e2b673' },
     { id: 8,  name: 'Water',  color: '#2f7fe0' },
     { id: 10, name: 'Fire',   color: '#ff8a2a' },
@@ -13,14 +18,15 @@
     { id: 1,  name: 'Stone',  color: '#5a5e68' },
     { id: 0,  name: 'Eraser', color: 'transparent' },
   ];
-  const TARGET_CELLS = Math.max(60000, Math.min(600000,
-    Number(new URLSearchParams(location.search).get('cells')) || 230000));
+  const SMALL = Math.min(innerWidth, innerHeight) < 700;
+  const TARGET_CELLS = Math.max(60000, Math.min(1000000,
+    Number(new URLSearchParams(location.search).get('cells')) || (SMALL ? 300000 : 500000)));
   const STEP_MS = 1000 / 60;
 
   const $ = (id) => document.getElementById(id);
   const stage = $('stage'), canvas = $('view');
   let sim, W = 0, H = 0, pixView, glowView, GW = 0, GH = 0;
-  let current = 4, brush = 7, paused = false;
+  let current = METEOR, brush = 9, paused = false;
   let draw = null;              // renderer
   let fit = { x: 0, y: 0, w: 1, h: 1 };
 
@@ -65,7 +71,7 @@
     else if (e.key === 'c' || e.key === 'C') $('clear').click();
     else if (e.key === 's' || e.key === 'S') $('storm').click();
     else if (e.key === '[') { brush = Math.max(1, brush - 2); $('brush').value = brush; }
-    else if (e.key === ']') { brush = Math.min(30, brush + 2); $('brush').value = brush; }
+    else if (e.key === ']') { brush = Math.min(40, brush + 2); $('brush').value = brush; }
     else if (e.key === 'Escape') toggleAbout(false);
   });
 
@@ -85,11 +91,22 @@
       sim.paint(Math.round(a.x + (b.x - a.x) * t), Math.round(a.y + (b.y - a.y) * t), brush, current);
     }
   };
+  let held = 0, vel = { x: 0, y: 0 }, lastMove = 0;
+  const bombRadius = () => Math.round(brush * 1.6 + 8);
+  const act = (p) => {        // a press or a held pointer, once per step
+    const x = Math.round(p.x), y = Math.round(p.y);
+    if (current === METEOR) { if (held === 0) sim.meteor(x, y); }
+    else if (current === BOMB) { if (held % 14 === 0) sim.bomb(x, y, bombRadius()); }
+    else if (current === THROW) { /* driven by movement */ }
+    else sim.paint(x, y, brush, current);
+    held++;
+  };
   canvas.addEventListener('pointerdown', (e) => {
     if (!sim) return;
     canvas.setPointerCapture(e.pointerId);
     pointer = toGrid(e);
-    sim.paint(Math.round(pointer.x), Math.round(pointer.y), brush, current);
+    held = 0; vel = { x: 0, y: 0 }; lastMove = performance.now();
+    act(pointer);
     $('hint').classList.add('gone');
   });
   canvas.addEventListener('pointermove', (e) => {
@@ -97,7 +114,15 @@
     const events = e.getCoalescedEvents ? e.getCoalescedEvents() : [e];
     for (const ev of events.length ? events : [e]) {
       const p = toGrid(ev);
-      stroke(pointer, p);
+      if (current === THROW) {
+        const now = performance.now(), dt = Math.max(4, now - lastMove);
+        lastMove = now;
+        const k = STEP_MS / dt;                     // cells per simulation step
+        vel.x = vel.x * 0.5 + (p.x - pointer.x) * k * 0.5;
+        vel.y = vel.y * 0.5 + (p.y - pointer.y) * k * 0.5;
+        const cl = (v) => Math.max(-13, Math.min(13, v));
+        sim.fling(Math.round(p.x), Math.round(p.y), brush, cl(vel.x * 1.4), cl(vel.y * 1.4));
+      } else if (current >= 0) stroke(pointer, p);
       pointer = p;
     }
   });
@@ -113,12 +138,16 @@
       void main(){ uv = vec2(p.x * 0.5 + 0.5, 0.5 - p.y * 0.5); gl_Position = vec4(p, 0.0, 1.0); }`;
     const fs = `precision mediump float;
       uniform sampler2D cells, glow; uniform float time; varying vec2 uv;
+      float hash(vec2 p){ return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); }
       void main(){
         vec4 c = texture2D(cells, uv);
         vec3 g = texture2D(glow, uv).rgb;
         float v = uv.y;
         vec3 bg = mix(vec3(0.020, 0.026, 0.055), vec3(0.075, 0.060, 0.090), v * v);
         bg += vec3(0.010, 0.014, 0.030) * (1.0 - v);
+        vec2 cell = floor(gl_FragCoord.xy / 2.0);
+        float h = hash(cell);
+        if (h > 0.9975) bg += vec3(0.55, 0.6, 0.75) * (0.5 + 0.5 * sin(time * (1.0 + h * 3.0) + h * 60.0)) * (1.0 - v);
         vec3 col = mix(bg, c.rgb, c.a);
         col += g * g * 1.25 + g * 0.35;
         vec2 q = uv - 0.5;
@@ -157,6 +186,7 @@
     tex(1, gl.LINEAR, GW, GH);
     gl.uniform1i(gl.getUniformLocation(prog, 'cells'), 0);
     gl.uniform1i(gl.getUniformLocation(prog, 'glow'), 1);
+    const timeLoc = gl.getUniformLocation(prog, 'time');
     gl.clearColor(0.02, 0.026, 0.05, 1);
     return () => {
       gl.viewport(0, 0, canvas.width, canvas.height);
@@ -166,6 +196,7 @@
       gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, W, H, gl.RGBA, gl.UNSIGNED_BYTE, pixView);
       gl.activeTexture(gl.TEXTURE1);
       gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, GW, GH, gl.RGBA, gl.UNSIGNED_BYTE, glowView);
+      gl.uniform1f(timeLoc, performance.now() / 1000);
       gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
     };
   }
@@ -242,7 +273,7 @@
     while (acc >= STEP_MS && steps < 3) {
       acc -= STEP_MS;
       if (!paused) {
-        if (pointer) sim.paint(Math.round(pointer.x), Math.round(pointer.y), brush, current);
+        if (pointer) act(pointer);
         const t = performance.now();
         sim.step();
         const dt = performance.now() - t;

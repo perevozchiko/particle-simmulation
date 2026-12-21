@@ -1,13 +1,16 @@
 # Grainfall
 
-**Over 100,000 particles of sand, water, fire and lava, simulated in C++ and compiled to WebAssembly.** Open the page and draw with your mouse or finger. Nothing to install, no server.
+**About 250,000 particles of sand, water, fire and lava, simulated in C++ and compiled to WebAssembly.** Open the page, drop a meteor, set off a bomb, fling sand with your mouse or finger. Nothing to install, no server.
 
 Live demo: https://perevozchiko.github.io/particle-simmulation/
 
 ## What you can do
 
+- **Meteor:** tap anywhere and a burning rock comes down there, punches through wood and blasts a crater.
+- **Bomb:** blow a hole in anything. Strong blasts shatter stone into gravel and throw sand, water and lava through the air.
+- **Throw:** drag across loose material to fling it with the speed of your hand.
 - Draw sand, water, fire, lava, oil, wood, gunpowder, plants and stone, or erase.
-- Watch the opening scene: sand blocks crash into a lake, water boils on lava, a wooden hut full of gunpowder burns and blows up.
+- Watch the opening scene: sand blocks crash into a lake, water boils on lava, a wooden hut full of gunpowder burns, and a meteor hits it.
 - Press **Sand storm** to pour tens of thousands of extra grains and watch the step time stay low.
 - Live counters show frames per second, particle count, milliseconds per simulation step and how many chunks are awake.
 
@@ -18,11 +21,12 @@ Materials react: fire lights wood, oil, plants and gunpowder; water puts fire ou
 - **One word per cell.** The world is a grid of 32-bit cells: material, colour shade, life (or fall speed) and a frame tag. Moving a grain is a single swap, and the tag stops a grain from moving twice in one step.
 - **Sleeping chunks.** The grid is split into 32×32 chunks. Only chunks where something changed last step, plus their neighbours at the border, are simulated. A settled dune costs nothing.
 - **Fall speed.** Grains and drops accelerate in free fall (up to six cells a step) instead of crawling one cell at a time.
-- **No runtime.** `src/sim.cpp` is built with plain clang for `wasm32`: no Emscripten, no libc, no allocator, no exceptions. The module is about 38 KB and imports nothing.
-- **Light.** Fire, embers and lava write into a quarter-resolution light map that is blurred in C++ and added in a WebGL shader. Without WebGL the page falls back to a plain 2D canvas.
+- **Flying particles.** Blasts, meteors and the Throw tool lift grains out of the grid into free bodies with velocity and gravity (up to 131,072 at once). They trace their path cell by cell, so they never pass through walls, and drop back into the grid where they land.
+- **No runtime.** `src/sim.cpp` is built with plain clang for `wasm32`: no Emscripten, no libc, no allocator, no exceptions. The module is under 50 KB and imports nothing.
+- **Light.** Fire, embers, lava, meteors and blast flashes write into a quarter-resolution light map that is blurred in C++ and added in a WebGL shader. Without WebGL the page falls back to a plain 2D canvas.
 - **Fixed time step.** The simulation runs at 60 steps a second whatever the display refresh rate.
 
-Typical numbers on a laptop: about 110,000 particles in a 230,000-cell world, 0.5 to 2 ms per step.
+Typical numbers on a laptop: about 250,000 particles in a 500,000-cell world (300,000 cells on phones), 1 to 4 ms per step.
 
 ## Build and run
 
@@ -32,7 +36,7 @@ node test/bench.mjs 640x360   # headless run: particle counts and step timings
 npx http-server web           # then open http://localhost:8080
 ```
 
-Add `?cells=400000` to the page address for a bigger world.
+Add `?cells=1000000` to the page address for a bigger world.
 
 ## Files
 

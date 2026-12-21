@@ -42,6 +42,7 @@ enum : u8 {
   OIL, WATER, LAVA,                         // liquids, light to heavy
   FIRE, SMOKE, STEAM,                       // gases
   EMBER,                                    // burning wood
+  GRAVEL,                                   // stone shattered by a blast
   NMAT
 };
 
@@ -134,7 +135,7 @@ inline int clamp255(int v) { return v < 0 ? 0 : (v > 255 ? 255 : v); }
 void buildTables() {
   for (int m = 0; m < NMAT; ++m) g_kind[m] = 0;
   g_kind[STONE] = g_kind[WOOD] = g_kind[PLANT] = g_kind[EMBER] = 1;
-  g_kind[SAND] = g_kind[ASH] = g_kind[POWDER] = 2;
+  g_kind[SAND] = g_kind[ASH] = g_kind[POWDER] = g_kind[GRAVEL] = 2;
   g_kind[OIL] = g_kind[WATER] = g_kind[LAVA] = 3;
   g_kind[FIRE] = g_kind[SMOKE] = g_kind[STEAM] = 4;
 
@@ -171,6 +172,7 @@ void buildTables() {
   base[SMOKE]  = {70, 70, 76, 10, 140};
   base[STEAM]  = {200, 210, 225, 10, 120};
   base[EMBER]  = {150, 60, 24, 20, 255};
+  base[GRAVEL] = {112, 110, 118, 24, 255};
   for (int m = 0; m < NMAT; ++m)
     for (int s = 0; s < 16; ++s) {
       int d = (s - 8) * base[m].spread / 8;
@@ -202,28 +204,206 @@ void buildTables() {
 }
 
 // ------------------------------------------------------------- reactions --
-void explode(int cx, int cy, int r) {
-  for (int y = cy - r; y <= cy + r; ++y)
-    for (int x = cx - r; x <= cx + r; ++x) {
+// ---------------------------------------------------------------- fliers --
+// Grains thrown by blasts, wind and impacts leave the grid and fly as free
+// bodies with real velocity and gravity, then drop back in where they land.
+struct Flier { float x, y, vx, vy; u32 c; };
+constexpr int MAXF = 1 << 17;
+Flier g_fl[MAXF];
+int g_nf = 0;
+constexpr float GRAV = 0.11f;
+inline float frand() { return (float)(rnd() & 0xFFFF) / 65535.f; }
+inline float fsqrt(float v) { return __builtin_sqrtf(v); }
+
+void launch(int x, int y, float vx, float vy) {
+  if (g_nf >= MAXF) return;
+  const int i = y * W + x;
+  u32 c = g_cells[i];
+  u32 m = mat(c);
+  c = (g_kind[m] == 2 || g_kind[m] == 3) ? (c & 0x0000FFFFu) : (c & 0x00FFFFFFu);
+  g_cells[i] = 0;
+  wake(x, y);
+  float s2 = vx * vx + vy * vy;
+  if (s2 > 196.f) { float k = 14.f / fsqrt(s2); vx *= k; vy *= k; }
+  g_fl[g_nf++] = {(float)x + 0.5f, (float)y + 0.5f, vx, vy, c};
+}
+
+bool ignite(int x, int y, u32 m);
+void addFlash(int x, int y, int r);
+
+// Blast: a core of fire, and everything loose within twice the radius
+// thrown outwards. Strong blasts also shatter stone into gravel.
+void explode(int cx, int cy, int r, float force) {
+  const int R = r * 2;
+  if (r >= 8) addFlash(cx, cy, r * 3);
+  for (int y = cy - R; y <= cy + R; ++y)
+    for (int x = cx - R; x <= cx + R; ++x) {
       if (!inside(x, y)) continue;
-      int dx = x - cx, dy = y - cy;
-      if (dx * dx + dy * dy > r * r) continue;
-      u32 m = mat(g_cells[y * W + x]);
-      if (m == STONE) continue;
-      if (m == POWDER || m == EMPTY || m == SMOKE || m == ASH || m == PLANT || m == OIL) {
-        if (m != EMPTY || chance(48000)) put(x, y, spawn(FIRE));
-      } else if (m == WOOD) {
-        put(x, y, spawn(EMBER));
-      } else if (m == WATER && chance(30000)) {
-        put(x, y, spawn(STEAM));
+      const int dx = x - cx, dy = y - cy, d2 = dx * dx + dy * dy;
+      if (d2 > R * R) continue;
+      const float d = fsqrt((float)d2);
+      const int i = y * W + x;
+      u32 c = g_cells[i], m = mat(c);
+      if (d <= (float)r) {
+        if (m == EMPTY) { if (chance(40000)) put(x, y, spawn(FIRE)); continue; }
+        if (m == POWDER || m == SMOKE || m == ASH || m == PLANT || m == OIL || m == FIRE) { put(x, y, spawn(FIRE)); continue; }
+        if (m == WATER && chance(26000)) { put(x, y, spawn(STEAM)); continue; }
+        if (m == STONE) {
+          if (force < 5.f || d > (float)r * 0.75f) continue;
+          g_cells[i] = make(GRAVEL, shade(c), 0);
+        } else if (m == WOOD) {
+          g_cells[i] = make(EMBER, shade(c), birthLife(EMBER));
+        }
+      } else {
+        if (m == EMPTY || m == STONE || g_kind[m] == 4) continue;
+        if (m == WOOD || m == PLANT) {
+          if (d > (float)r * 1.4f) continue;
+          g_cells[i] = (m == WOOD) ? make(EMBER, shade(c), birthLife(EMBER)) : spawn(FIRE);
+          continue;
+        }
       }
+      m = mat(g_cells[i]);
+      if (!(g_kind[m] == 2 || g_kind[m] == 3 || m == EMBER)) continue;
+      const float k = force * (1.f - d / (float)(R + 1)) * (0.55f + 0.9f * frand());
+      const float ux = d > 0.f ? (float)dx / d : 0.f, uy = d > 0.f ? (float)dy / d : -1.f;
+      launch(x, y, ux * k * 1.1f, (uy * 0.5f - 0.9f) * k);   // a fountain: everything goes up and out
     }
 }
 
+bool deposit(const Flier& f) {
+  const int x = (int)f.x, y = (int)f.y;
+  if (x < 0 || x >= W || y < 0 || y >= H) return false;
+  for (int k = 0; k < 4 && y - k >= 0; ++k) {
+    const int i = (y - k) * W + x;
+    const u32 t = mat(g_cells[i]);
+    if (t == EMPTY || g_kind[t] == 4) { g_cells[i] = stamp(f.c); wake(x, y - k); return true; }
+  }
+  return false;
+}
+
+void stepFliers() {
+  for (int i = 0; i < g_nf;) {
+    Flier& f = g_fl[i];
+    const u32 m = mat(f.c);
+    const bool gas = g_kind[m] == 4;
+    if (gas) {
+      const u32 l = life(f.c);
+      if (l <= 2) { g_fl[i] = g_fl[--g_nf]; continue; }
+      f.c = (f.c & 0xFF00FFFFu) | ((l - 1) << 16);
+      f.vy -= 0.03f; f.vx *= 0.93f; f.vy *= 0.93f;
+    } else {
+      f.vy += GRAV; f.vx *= 0.997f;
+    }
+    const float ax = f.vx < 0 ? -f.vx : f.vx, ay = f.vy < 0 ? -f.vy : f.vy;
+    const int n = (int)(ax > ay ? ax : ay) + 1;
+    const float sx = f.vx / (float)n, sy = f.vy / (float)n;
+    int state = 0;                              // 0 flying, 1 landed, 2 left the world
+    for (int k = 0; k < n; ++k) {
+      const float nx = f.x + sx, ny = f.y + sy;
+      if (nx < 0.f || nx >= (float)W || ny >= (float)H) { state = 2; break; }
+      if (ny < 0.f) { f.x = nx; f.y = ny; continue; }   // above the sky: keep flying
+      const int ix = (int)nx, iy = (int)ny;
+      const u32 t = mat(g_cells[iy * W + ix]);
+      if (t != EMPTY && !(g_kind[t] == 4 && !gas)) {
+        if ((m == FIRE || m == EMBER) && g_flammable[t]) ignite(ix, iy, t);
+        state = 1;
+        break;
+      }
+      f.x = nx; f.y = ny;
+    }
+    if (state) {
+      Flier done = g_fl[i];
+      g_fl[i] = g_fl[--g_nf];
+      if (state == 1) deposit(done);
+      continue;
+    }
+    ++i;
+  }
+}
+
+// --------------------------------------------------------------- meteors --
+// Short bright flashes of light from blasts, drawn into the glow map.
+struct Flash { int x, y, r, life; };
+Flash g_flash[32];
+void addFlash(int x, int y, int r) {
+  for (int k = 0; k < 32; ++k)
+    if (g_flash[k].life <= 0) { g_flash[k] = {x, y, r, 14}; return; }
+}
+
+struct Meteor { float x, y, vx, vy; int r; int on; };
+Meteor g_met[4];
+u32 g_autoAt = 0;
+int g_autoX = 0, g_autoY = 0;
+const float DIRX[8] = {1.f, 0.7071f, 0.f, -0.7071f, -1.f, -0.7071f, 0.f, 0.7071f};
+const float DIRY[8] = {0.f, 0.7071f, 1.f, 0.7071f, 0.f, -0.7071f, -1.f, -0.7071f};
+
+void launchMeteor(int tx, int ty) {
+  for (int k = 0; k < 4; ++k) {
+    Meteor& m = g_met[k];
+    if (m.on) continue;
+    m.r = imax(4, imin(W, H) / 45);
+    const float side = (rnd() & 1) ? 1.f : -1.f;
+    m.x = (float)tx - side * (float)(ty + m.r * 4) * 0.35f;
+    m.y = (float)(-m.r * 4);
+    float dx = (float)tx - m.x, dy = (float)ty - m.y;
+    const float len = fsqrt(dx * dx + dy * dy);
+    const float speed = 5.f + (float)H / 160.f;
+    m.vx = dx / len * speed; m.vy = dy / len * speed;
+    m.on = 1;
+    return;
+  }
+}
+
+void impact(Meteor& m) {
+  const int cx = (int)m.x, cy = (int)m.y;
+  explode(cx, cy, m.r * 3, 7.5f);
+  const int r = m.r;
+  for (int y = cy - r; y <= cy + r; ++y)
+    for (int x = cx - r; x <= cx + r; ++x)
+      if (inside(x, y) && (x - cx) * (x - cx) + (y - cy) * (y - cy) <= r * r) {
+        const u32 t = mat(g_cells[y * W + x]);
+        if (t == EMPTY || t == FIRE) put(x, y, spawn(LAVA));
+      }
+  m.on = 0;
+}
+
+void stepMeteors() {
+  for (int k = 0; k < 4; ++k) {
+    Meteor& m = g_met[k];
+    if (!m.on) continue;
+    m.vy += 0.03f;
+    const float sp = fsqrt(m.vx * m.vx + m.vy * m.vy);
+    const int n = (int)sp + 1;
+    for (int s = 0; s < n && m.on; ++s) {
+      m.x += m.vx / (float)n; m.y += m.vy / (float)n;
+      if (m.y > (float)(H + m.r) || m.x < (float)-m.r * 8 || m.x > (float)(W + m.r * 8)) { m.on = 0; break; }
+      for (int a = 0; a < 8; ++a) {
+        const int px = (int)(m.x + DIRX[a] * (float)m.r), py = (int)(m.y + DIRY[a] * (float)m.r);
+        if (!inside(px, py)) continue;
+        const u32 t = mat(g_cells[py * W + px]);
+        if (t == WOOD || t == PLANT || t == EMBER) {   // burns straight through light stuff
+          put(px, py, t == PLANT ? spawn(FIRE) : spawn(EMBER));
+          continue;
+        }
+        if (t != EMPTY && g_kind[t] != 4) { impact(m); break; }
+      }
+    }
+    if (!m.on) continue;
+    // Burning trail behind the rock.
+    for (int j = 0; j < 14; ++j) {
+      const float back = 0.4f + frand() * 2.2f;
+      const int px = (int)(m.x - m.vx * back + (frand() - 0.5f) * (float)m.r * 1.6f);
+      const int py = (int)(m.y - m.vy * back + (frand() - 0.5f) * (float)m.r * 1.6f);
+      if (inside(px, py) && mat(g_cells[py * W + px]) == EMPTY)
+        put(px, py, j < 9 ? spawn(FIRE) : spawn(SMOKE));
+    }
+  }
+}
+
 // Light a flammable neighbour. Returns true if it caught.
-inline bool ignite(int x, int y, u32 m) {
+bool ignite(int x, int y, u32 m) {
   if (!chance((u32)g_flammable[m] << 8)) return false;
-  if (m == POWDER) { explode(x, y, 6); return true; }
+  if (m == POWDER) { explode(x, y, 5, 2.6f); return true; }
   if (m == WOOD) { put(x, y, spawn(EMBER)); return true; }
   u32 f = spawn(FIRE);
   if (m == OIL) f = withLife(f, 50 + (rnd() % 60));
@@ -462,6 +642,10 @@ void fillCell(int x, int y, u32 m, u32 s) {
 void clearAll() {
   for (int i = 0; i < W * H; ++i) g_cells[i] = 0;
   g_nemit = 0;
+  g_nf = 0;
+  for (int k = 0; k < 4; ++k) g_met[k].on = 0;
+  for (int k = 0; k < 32; ++k) g_flash[k].life = 0;
+  g_autoAt = 0;
 }
 
 int g_surf[MAXW];
@@ -554,6 +738,9 @@ void buildValley(u32 seed) {
     for (int x = mid - r; x <= mid + r; ++x)
       if (r >= half - 3 || x <= mid - r + 2 || x >= mid + r - 2) fillCell(x, y, WOOD, rnd() & 0xFF);
   }
+  g_autoAt = g_frame + 75;            // a meteor arrives just after the blocks land
+  g_autoX = mid;                       // straight into the powder keg
+  g_autoY = floorY - 4;
   for (int y = floorY - 2 - wallH / 3; y < floorY - 2; ++y)
     for (int x = hx0 + 6; x <= hx1 - 6; ++x) fillCell(x, y, POWDER, rnd() & 0xFF);
   // Oil barrel spilt beside the hut, and the spark that starts it all.
@@ -598,6 +785,37 @@ void runEmitters() {
 }
 
 // ----------------------------------------------------------------- render --
+u32 colorOf(u32 c, int x, int y, u32& gr, u32& gg, u32& gb) {
+  const u32 m = mat(c);
+  const u32 flick = g_frame;
+  switch (m) {
+    case FIRE: {
+      const u32 col = g_firePal[life(c)];
+      gr = col & 255; gg = (col >> 8) & 255; gb = (col >> 16) & 255;
+      return col;
+    }
+    case LAVA: {
+      const u32 k = (shade(c) >> 3) + (((u32)x + (u32)y * 2u + (flick >> 1)) & 31u);
+      gr = 150; gg = 38; gb = 6;
+      return g_lavaPal[k & 63u];
+    }
+    case EMBER: {
+      const u32 heat = (shade(c) + flick * 3u + (rnd() & 31)) & 127u;
+      gr = 200; gg = 70; gb = 10;
+      return rgba(clamp255(160 + (int)heat), clamp255(40 + (int)heat / 2), 10);
+    }
+    case SMOKE: case STEAM: {
+      const u32 base = g_pal[m][shade(c) >> 4];
+      const u32 l = life(c);
+      u32 a = base >> 24;
+      if (l < 40) a = a * l / 40;
+      return (base & 0x00FFFFFFu) | (a << 24);
+    }
+    default:
+      return g_pal[m][shade(c) >> 4];
+  }
+}
+
 void blurGlow() {
   // Two separable box blurs of radius 2 on the quarter-resolution glow map.
   for (int pass = 0; pass < 2; ++pass) {
@@ -671,6 +889,9 @@ __attribute__((export_name("step"))) void step() {
       else     for (int x = x1 - 1; x >= x0; --x) updateCell(x, y);
     }
   }
+  if (g_autoAt && g_frame >= g_autoAt) { launchMeteor(g_autoX, g_autoY); g_autoAt = 0; }
+  stepMeteors();
+  stepFliers();
 }
 
 // Draw a disc of material. Solids overwrite anything but stone; loose
@@ -685,7 +906,7 @@ __attribute__((export_name("paint"))) void paint(int cx, int cy, int r, int m) {
       u32 cur = mat(g_cells[y * W + x]);
       if (m == EMPTY) { if (cur != EMPTY) put(x, y, 0); continue; }
       if (m == FIRE) {
-        if (g_flammable[cur]) { if (cur == POWDER) explode(x, y, 6); else if (cur == WOOD) put(x, y, spawn(EMBER)); else put(x, y, spawn(FIRE)); }
+        if (g_flammable[cur]) { if (cur == POWDER) explode(x, y, 5, 2.6f); else if (cur == WOOD) put(x, y, spawn(EMBER)); else put(x, y, spawn(FIRE)); }
         else if (cur == EMPTY && chance(30000)) put(x, y, spawn(FIRE));
         continue;
       }
@@ -703,7 +924,6 @@ __attribute__((export_name("render"))) void render() {
   const int n = GW * GH * 3;
   for (int i = 0; i < n; ++i) g_glowA[i] = 0;
   u32 particles = 0;
-  const u32 flick = g_frame;
   for (int y = 0; y < H; ++y) {
     u32* gl = g_glowA + (y >> GSHIFT) * GW * 3;
     for (int x = 0; x < W; ++x) {
@@ -712,44 +932,61 @@ __attribute__((export_name("render"))) void render() {
       const u32 m = mat(c);
       if (m == EMPTY) { g_pixels[i] = 0; continue; }
       particles += (m != STONE);
-      u32 col;
-      u32 glowR = 0, glowG = 0, glowB = 0;
-      switch (m) {
-        case FIRE: {
-          col = g_firePal[life(c)];
-          glowR = col & 255; glowG = (col >> 8) & 255; glowB = (col >> 16) & 255;
-          break;
-        }
-        case LAVA: {
-          u32 k = (shade(c) >> 3) + (((u32)x + (u32)y * 2u + (flick >> 1)) & 31u);
-          col = g_lavaPal[k & 63u];
-          glowR = 150; glowG = 38; glowB = 6;
-          break;
-        }
-        case EMBER: {
-          u32 heat = (shade(c) + flick * 3u + (rnd() & 31)) & 127u;
-          int r = 160 + (int)heat, g = 40 + (int)heat / 2, b = 10;
-          col = rgba(clamp255(r), clamp255(g), b);
-          glowR = 200; glowG = 70; glowB = 10;
-          break;
-        }
-        case SMOKE: case STEAM: {
-          u32 base = g_pal[m][shade(c) >> 4];
-          u32 l = life(c);
-          u32 a = (base >> 24);
-          if (l < 40) a = a * l / 40;
-          col = (base & 0x00FFFFFFu) | (a << 24);
-          break;
-        }
-        default:
-          col = g_pal[m][shade(c) >> 4];
-      }
-      g_pixels[i] = col;
-      if (glowR | glowG | glowB) {
+      u32 gr = 0, gg = 0, gb = 0;
+      g_pixels[i] = colorOf(c, x, y, gr, gg, gb);
+      if (gr | gg | gb) {
         u32* g = gl + (x >> GSHIFT) * 3;
-        g[0] += glowR; g[1] += glowG; g[2] += glowB;
+        g[0] += gr; g[1] += gg; g[2] += gb;
       }
     }
+  }
+  // Flying grains, drawn with a short streak along their motion.
+  for (int k = 0; k < g_nf; ++k) {
+    const Flier& f = g_fl[k];
+    if (f.y < 0.f) continue;
+    u32 gr = 0, gg = 0, gb = 0;
+    const u32 col = colorOf(f.c, (int)f.x, (int)f.y, gr, gg, gb) | 0xFF000000u;
+    for (int t = 0; t < 2; ++t) {
+      const int x = (int)(f.x - f.vx * 0.5f * (float)t), y = (int)(f.y - f.vy * 0.5f * (float)t);
+      if (!inside(x, y)) continue;
+      g_pixels[y * W + x] = col;
+      if (gr | gg | gb) {
+        u32* g = g_glowA + ((y >> GSHIFT) * GW + (x >> GSHIFT)) * 3;
+        g[0] += gr; g[1] += gg; g[2] += gb;
+      }
+    }
+  }
+  particles += (u32)g_nf;
+  // Meteors: a white-hot rock with a strong light.
+  for (int k = 0; k < 4; ++k) {
+    const Meteor& m = g_met[k];
+    if (!m.on) continue;
+    const int cx = (int)m.x, cy = (int)m.y, r = m.r;
+    for (int y = cy - r; y <= cy + r; ++y)
+      for (int x = cx - r; x <= cx + r; ++x) {
+        const int d2 = (x - cx) * (x - cx) + (y - cy) * (y - cy);
+        if (!inside(x, y) || d2 > r * r) continue;
+        const int t = 255 - d2 * 200 / (r * r + 1);
+        g_pixels[y * W + x] = rgba(255, clamp255(120 + t / 2), clamp255(t / 3));
+        u32* g = g_glowA + ((y >> GSHIFT) * GW + (x >> GSHIFT)) * 3;
+        g[0] += 900; g[1] += 420; g[2] += 120;
+      }
+  }
+  for (int k = 0; k < 32; ++k) {
+    Flash& f = g_flash[k];
+    if (f.life <= 0) continue;
+    const int gx = f.x >> GSHIFT, gy = f.y >> GSHIFT, gr = (f.r >> GSHIFT) + 1;
+    const u32 s = (u32)f.life * 60u;
+    for (int y = gy - gr; y <= gy + gr; ++y)
+      for (int x = gx - gr; x <= gx + gr; ++x) {
+        if (x < 0 || y < 0 || x >= GW || y >= GH) continue;
+        const int d2 = (x - gx) * (x - gx) + (y - gy) * (y - gy);
+        if (d2 > gr * gr) continue;
+        const u32 w = s * (u32)(gr * gr - d2) / (u32)(gr * gr);
+        u32* g = g_glowA + (y * GW + x) * 3;
+        g[0] += w; g[1] += w * 3 / 4; g[2] += w / 3;
+      }
+    --f.life;
   }
   g_particles = particles;
   blurGlow();
@@ -759,6 +996,25 @@ __attribute__((export_name("render"))) void render() {
     g_glowPix[i] = rgba((int)(r > 255 ? 255 : r), (int)(g > 255 ? 255 : g), (int)(b > 255 ? 255 : b), 255);
   }
 }
+
+__attribute__((export_name("bomb"))) void bomb(int x, int y, int r) {
+  if (inside(x, y)) explode(x, y, imax(4, r), 7.f);
+}
+
+// Throw loose material under the brush with the pointer's velocity.
+__attribute__((export_name("fling"))) void fling(int cx, int cy, int r, float vx, float vy) {
+  for (int y = cy - r; y <= cy + r; ++y)
+    for (int x = cx - r; x <= cx + r; ++x) {
+      if (!inside(x, y) || (x - cx) * (x - cx) + (y - cy) * (y - cy) > r * r) continue;
+      const u32 m = mat(g_cells[y * W + x]);
+      if (!(g_kind[m] == 2 || g_kind[m] == 3 || m == EMBER)) continue;
+      if (!chance(24000)) continue;
+      launch(x, y, vx * (0.7f + 0.6f * frand()), vy * (0.7f + 0.6f * frand()) - 0.6f);
+    }
+}
+
+__attribute__((export_name("meteor"))) void meteor(int x, int y) { launchMeteor(x, imax(0, y)); }
+__attribute__((export_name("fliers"))) int fliers() { return g_nf; }
 
 // Pour a material across the whole top edge for a number of steps.
 __attribute__((export_name("storm"))) void storm(int m, int steps) {
