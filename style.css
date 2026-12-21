@@ -1,0 +1,68 @@
+:root{
+  color-scheme:dark;
+  --bg:#07090f;
+  --panel:#0f131d;
+  --line:#1f2636;
+  --ink:#eceae4;
+  --soft:#9aa3b5;
+  --accent:#ffb454;
+}
+*{box-sizing:border-box;min-width:0}
+[hidden]{display:none!important}
+html,body{height:100%;margin:0}
+body{background:var(--bg);color:var(--ink);font:15px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;overflow:hidden;-webkit-tap-highlight-color:transparent}
+button,input{font:inherit;color:inherit}
+
+.app{display:flex;flex-direction:column;height:100vh;height:100dvh}
+.stage{position:relative;flex:1;overflow:hidden;background:var(--bg)}
+#view{position:absolute;inset:0;width:100%;height:100%;display:block;touch-action:none;cursor:crosshair}
+
+.hud{position:absolute;left:12px;top:12px;right:12px;display:flex;justify-content:space-between;align-items:flex-start;gap:10px;pointer-events:none}
+.brand{display:flex;align-items:center;gap:10px;line-height:1.1;text-shadow:0 1px 8px #000}
+.brand>div{display:flex;flex-direction:column}
+.brand b{font-size:20px;letter-spacing:.02em}
+.brand span{color:var(--soft);font-size:12px}
+#info{pointer-events:auto;width:32px;height:32px;border-radius:50%;border:1px solid #ffffff33;background:#05070cb8;color:var(--ink);font-weight:700;cursor:pointer}
+#info:hover{background:#1b2232}
+#info:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.stats{display:grid;grid-template-columns:repeat(4,auto);gap:2px 16px;margin:0;padding:8px 12px;border-radius:12px;background:#05070cb8;backdrop-filter:blur(6px);-webkit-backdrop-filter:blur(6px);font-variant-numeric:tabular-nums}
+.stats div{display:flex;flex-direction:column}
+.stats dt{color:var(--soft);font-size:11px;text-transform:uppercase;letter-spacing:.06em}
+.stats dd{margin:0;font-weight:650;font-size:15px}
+#count{color:var(--accent)}
+
+.hint{position:absolute;left:0;right:0;bottom:14px;margin:0;text-align:center;color:#ffffffb0;font-size:14px;pointer-events:none;transition:opacity .8s;text-shadow:0 1px 6px #000}
+.hint.gone{opacity:0}
+.error{position:absolute;inset:auto 16px 50% 16px;margin:0;padding:14px;border-radius:12px;background:#2a0e0e;color:#ffd7d7;text-align:center}
+
+.bar{display:flex;align-items:center;gap:12px;padding:8px 10px calc(8px + env(safe-area-inset-bottom));background:var(--panel);border-top:1px solid var(--line)}
+.mats{display:flex;gap:6px;overflow-x:auto;scrollbar-width:none;flex:1;padding:2px}
+.mats::-webkit-scrollbar{display:none}
+.mat{flex:none;display:flex;align-items:center;gap:6px;min-height:40px;padding:6px 10px 6px 7px;border-radius:10px;border:1px solid var(--line);background:#141a26;cursor:pointer;font-size:14px;font-weight:600;white-space:nowrap}
+.mat i{width:18px;height:18px;border-radius:5px;flex:none;box-shadow:inset 0 0 0 1px #ffffff22}
+.mat[aria-checked=true]{border-color:var(--accent);background:#2a2114;box-shadow:0 0 0 1px var(--accent) inset}
+.mat:focus-visible,.tools button:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+
+.tools{display:flex;align-items:center;gap:6px;flex:none}
+.tools button{min-height:40px;padding:6px 12px;border-radius:10px;border:1px solid var(--line);background:#141a26;cursor:pointer;font-size:14px;font-weight:600}
+.tools button:hover,.mat:hover{background:#1b2232}
+.tools button[aria-pressed=true]{background:var(--accent);color:#1a1208;border-color:var(--accent)}
+.size{display:flex;align-items:center;gap:6px;padding:0 6px}
+.size svg{width:18px;height:18px;fill:var(--soft)}
+.size input{width:80px;accent-color:var(--accent)}
+
+.about{position:fixed;left:14px;top:64px;width:min(420px,calc(100vw - 28px));max-height:calc(100dvh - 120px);overflow:auto;padding:16px 18px;border-radius:14px;background:#0f131df2;border:1px solid var(--line);box-shadow:0 20px 50px #000a;z-index:5}
+.about h2{margin:0 0 8px;font-size:17px}
+.about p{margin:0 0 10px;color:#d4d7de}
+.about .keys{color:var(--soft);font-size:13px}
+.about button{min-height:38px;padding:6px 14px;border-radius:10px;border:1px solid var(--line);background:#141a26;cursor:pointer;font-weight:600}
+
+@media (max-width:760px){
+  .bar{flex-direction:column;align-items:stretch;gap:6px}
+  .tools{justify-content:space-between}
+  .tools button{padding:6px 9px;font-size:13px}
+  .size input{width:70px}
+  .stats{grid-template-columns:repeat(3,auto);gap:2px 12px;padding:6px 10px}
+  .stats .wide{display:none}
+  .brand b{font-size:17px}
+}
