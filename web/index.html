@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#07090f">
 <title>Grainfall: 250,000 particles in your browser</title>
-<meta name="claude:search" content="A falling-sand particle sandbox that runs in the browser: about 250,000 grains of sand, water, fire, oil, lava, wood, plants and gunpowder simulated in C++ compiled to WebAssembly. Drop meteors, set off bombs that throw sand and water through the air, fling grains with the mouse or a finger, or draw materials. A night sky with stars and glowing fire and lava. Live counters show frames per second, particle count and milliseconds per simulation step.">
+<meta name="claude:search" content="A falling-sand particle sandbox that runs in the browser: about 250,000 grains of sand, water, fire, oil, lava, wood, plants and gunpowder simulated in C++ compiled to WebAssembly. Drop meteors, set off bombs, call lightning, launch fireworks, hold a black hole that swallows everything in a spiral, fling grains with the mouse or a finger, or draw materials including acid and ice. A lava lake erupts on its own. A night sky with stars and glowing fire and lava. Live counters show frames per second, particle count and milliseconds per simulation step.">
 <meta name="description" content="About 250,000 particles of sand, water, fire and lava, simulated in C++ and WebAssembly. Drop meteors, set off bombs, fling sand. Nothing to install.">
 <meta property="og:title" content="Grainfall: 250,000 particles in your browser">
 <meta property="og:description" content="A quarter of a million grains of sand, water, fire and lava in C++ and WebAssembly. Drop a meteor on them.">
@@ -28,7 +28,7 @@
         <div class="wide"><dt>Active chunks</dt><dd id="chunks">–</dd></div>
       </dl>
     </div>
-    <p class="hint" id="hint">Tap anywhere to drop a meteor. Then try Bomb, Throw and the materials below.</p>
+    <p class="hint" id="hint">Tap anywhere to drop a meteor. Then try the black hole, lightning and fireworks below.</p>
     <p class="error" id="error" hidden></p>
   </div>
   <nav class="bar" aria-label="Tools">
@@ -48,7 +48,7 @@
     <h2>How it works</h2>
     <p>The whole world is one grid of 32-bit cells, simulated in C++ and compiled to WebAssembly with plain clang: no Emscripten, no libc, no allocator. Each cell packs its material, colour shade, life and a frame tag into one word, so moving a grain is a single swap.</p>
     <p>The grid is split into 32×32 chunks, and only chunks where something changed last frame are simulated. A settled pile costs nothing, so the budget goes to the fire and the falling sand. The counter above shows how many chunks are awake.</p>
-    <p>Blasts, meteors and the Throw tool lift grains out of the grid: they fly as free bodies with velocity and gravity, then drop back into the grid where they land. Strong blasts shatter stone into gravel.</p>
+    <p>Blasts, meteors, the black hole, fireworks and the Throw tool lift grains out of the grid: they fly as free bodies with velocity and gravity, then drop back into the grid where they land. Strong blasts shatter stone into gravel.</p>
     <p>Fire, embers and lava also write into a quarter-resolution light map that is blurred in C++ and added on the GPU, which gives the glow. Everything runs on one thread, with no server.</p>
     <p class="keys">Keys: 1–9 and 0 pick a tool or material, Space pauses, S starts a sand storm, R makes a new scene, C clears, [ and ] change the brush.</p>
     <button type="button" id="aboutClose">Close</button>

@@ -2,11 +2,14 @@
 // buffer with WebGL, and turns pointer input into brush strokes.
 {
   // Tools have negative ids; materials use the simulation's material ids.
-  const METEOR = -1, BOMB = -2, THROW = -3;
+  const METEOR = -1, BOMB = -2, THROW = -3, HOLE = -4, BOLT = -5, ROCKET = -6;
   const MATS = [
     { id: METEOR, name: 'Meteor', color: 'radial-gradient(circle at 40% 40%,#fff6c8,#ff8a2a 55%,#7a1d05)' },
     { id: BOMB,   name: 'Bomb',   color: 'radial-gradient(circle at 35% 35%,#8a8f9c,#1b1d24 70%)' },
     { id: THROW,  name: 'Throw',  color: 'linear-gradient(135deg,#e2b673 0 40%,#2f7fe0 40% 70%,#ff8a2a 70%)' },
+    { id: HOLE,   name: 'Black hole', color: 'radial-gradient(circle,#000 35%,#a46bff 55%,#1a0b33 75%)' },
+    { id: BOLT,   name: 'Lightning',  color: 'linear-gradient(160deg,#1a2240 0 35%,#e8f0ff 35% 55%,#1a2240 55%)' },
+    { id: ROCKET, name: 'Fireworks',  color: 'conic-gradient(#ff4646,#ffe646,#5aff8a,#50aaff,#f05aff,#ff4646)' },
     { id: 4,  name: 'Sand',   color: '#e2b673' },
     { id: 8,  name: 'Water',  color: '#2f7fe0' },
     { id: 10, name: 'Fire',   color: '#ff8a2a' },
@@ -15,6 +18,8 @@
     { id: 2,  name: 'Wood',   color: '#7a4a2a' },
     { id: 6,  name: 'Powder', color: '#4a464e' },
     { id: 3,  name: 'Plant',  color: '#3aa848' },
+    { id: 15, name: 'Acid',   color: '#60ec46' },
+    { id: 16, name: 'Ice',    color: '#b0dcf4' },
     { id: 1,  name: 'Stone',  color: '#5a5e68' },
     { id: 0,  name: 'Eraser', color: 'transparent' },
   ];
@@ -98,6 +103,9 @@
     if (current === METEOR) { if (held === 0) sim.meteor(x, y); }
     else if (current === BOMB) { if (held % 14 === 0) sim.bomb(x, y, bombRadius()); }
     else if (current === THROW) { /* driven by movement */ }
+    else if (current === HOLE) sim.blackhole(x, y, Math.round(brush * 3 + 24));
+    else if (current === BOLT) { if (held === 0) sim.lightning(x, y); }
+    else if (current === ROCKET) { if (held % 24 === 0) sim.firework(x, y); }
     else sim.paint(x, y, brush, current);
     held++;
   };

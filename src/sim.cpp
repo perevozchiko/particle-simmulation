@@ -43,6 +43,8 @@ enum : u8 {
   FIRE, SMOKE, STEAM,                       // gases
   EMBER,                                    // burning wood
   GRAVEL,                                   // stone shattered by a blast
+  ACID, ICE,
+  SPARK,                                    // firework spark (lives in flight)
   NMAT
 };
 
@@ -67,6 +69,7 @@ u8  g_flammable[NMAT];   // ignition chance per frame next to fire, /256
 u32 g_pal[NMAT][16];     // RGBA by shade
 u32 g_firePal[256];
 u32 g_lavaPal[64];
+u32 g_sparkPal[16];
 
 // ---------------------------------------------------------------- helpers --
 inline u32 rnd() {
@@ -136,7 +139,11 @@ void buildTables() {
   for (int m = 0; m < NMAT; ++m) g_kind[m] = 0;
   g_kind[STONE] = g_kind[WOOD] = g_kind[PLANT] = g_kind[EMBER] = 1;
   g_kind[SAND] = g_kind[ASH] = g_kind[POWDER] = g_kind[GRAVEL] = 2;
-  g_kind[OIL] = g_kind[WATER] = g_kind[LAVA] = 3;
+  g_kind[OIL] = g_kind[WATER] = g_kind[LAVA] = g_kind[ACID] = 3;
+  g_kind[ICE] = 1;
+  g_kind[SPARK] = 4;
+  u8 dens[NMAT] = {};
+  dens[OIL] = 1; dens[ACID] = 2; dens[WATER] = 3; dens[LAVA] = 4;
   g_kind[FIRE] = g_kind[SMOKE] = g_kind[STEAM] = 4;
 
   // Who may move into whose place. Liquids are ordered by density: OIL < WATER < LAVA.
@@ -147,7 +154,7 @@ void buildTables() {
       else if (g_kind[a] == 2 || g_kind[a] == 3) {
         if (g_kind[b] == 4) ok = 1;                                  // fall through gas
         else if (g_kind[a] == 2 && g_kind[b] == 3) ok = 1;           // sink in liquid
-        else if (g_kind[a] == 3 && g_kind[b] == 3 && a > b) ok = 1;  // heavier liquid sinks
+        else if (g_kind[a] == 3 && g_kind[b] == 3 && dens[a] > dens[b]) ok = 1;  // heavier liquid sinks
       }
       g_canSwap[a][b] = ok;
     }
@@ -173,6 +180,8 @@ void buildTables() {
   base[STEAM]  = {200, 210, 225, 10, 120};
   base[EMBER]  = {150, 60, 24, 20, 255};
   base[GRAVEL] = {112, 110, 118, 24, 255};
+  base[ACID]   = {96, 236, 70, 22, 235};
+  base[ICE]    = {176, 220, 244, 16, 255};
   for (int m = 0; m < NMAT; ++m)
     for (int s = 0; s < 16; ++s) {
       int d = (s - 8) * base[m].spread / 8;
@@ -201,6 +210,11 @@ void buildTables() {
     int t = i < 32 ? i : 63 - i;             // triangle wave 0..31..0
     g_lavaPal[i] = rgba(clamp255(200 + t * 2), clamp255(34 + t * 4), clamp255(8 + t / 2), 255);
   }
+  static const int SP[16][3] = {
+    {255, 70, 70}, {255, 150, 40}, {255, 230, 70}, {140, 255, 90}, {60, 230, 200}, {80, 170, 255},
+    {150, 110, 255}, {240, 90, 255}, {255, 110, 180}, {255, 255, 255}, {255, 200, 120}, {120, 255, 255},
+    {255, 90, 140}, {190, 255, 120}, {120, 140, 255}, {255, 180, 60}};
+  for (int i = 0; i < 16; ++i) g_sparkPal[i] = rgba(SP[i][0], SP[i][1], SP[i][2], 255);
 }
 
 // ------------------------------------------------------------- reactions --
@@ -212,6 +226,9 @@ constexpr int MAXF = 1 << 17;
 Flier g_fl[MAXF];
 int g_nf = 0;
 constexpr float GRAV = 0.11f;
+float g_hx = 0.f, g_hy = 0.f;   // black hole position
+int g_hole = 0, g_holeR = 0;    // steps left while held, pull radius
+u32 g_eaten = 0;
 inline float frand() { return (float)(rnd() & 0xFFFF) / 65535.f; }
 inline float fsqrt(float v) { return __builtin_sqrtf(v); }
 
@@ -271,6 +288,7 @@ void explode(int cx, int cy, int r, float force) {
 }
 
 bool deposit(const Flier& f) {
+  if (mat(f.c) == SPARK) return false;
   const int x = (int)f.x, y = (int)f.y;
   if (x < 0 || x >= W || y < 0 || y >= H) return false;
   for (int k = 0; k < 4 && y - k >= 0; ++k) {
@@ -286,13 +304,28 @@ void stepFliers() {
     Flier& f = g_fl[i];
     const u32 m = mat(f.c);
     const bool gas = g_kind[m] == 4;
-    if (gas) {
+    if (m == SPARK) {
+      const u32 l = life(f.c);
+      if (l <= 1) { g_fl[i] = g_fl[--g_nf]; continue; }
+      f.c = (f.c & 0xFF00FFFFu) | ((l - 1) << 16);
+      f.vy += 0.035f; f.vx *= 0.975f; f.vy *= 0.975f;
+    } else if (gas) {
       const u32 l = life(f.c);
       if (l <= 2) { g_fl[i] = g_fl[--g_nf]; continue; }
       f.c = (f.c & 0xFF00FFFFu) | ((l - 1) << 16);
       f.vy -= 0.03f; f.vx *= 0.93f; f.vy *= 0.93f;
     } else {
       f.vy += GRAV; f.vx *= 0.997f;
+    }
+    if (g_hole) {
+      // Pulled towards the black hole; swallowed at its edge.
+      const float dx = g_hx - f.x, dy = g_hy - f.y, d2 = dx * dx + dy * dy;
+      if (d2 < 16.f) { g_fl[i] = g_fl[--g_nf]; ++g_eaten; continue; }
+      const float d = fsqrt(d2);
+      float a = 260.f / (d2 + 400.f);
+      if (a > 1.2f) a = 1.2f;
+      f.vx += dx / d * a; f.vy += dy / d * a - (m == SPARK || gas ? 0.f : GRAV * 0.6f);
+      f.vx *= 0.985f; f.vy *= 0.985f;
     }
     const float ax = f.vx < 0 ? -f.vx : f.vx, ay = f.vy < 0 ? -f.vy : f.vy;
     const int n = (int)(ax > ay ? ax : ay) + 1;
@@ -400,6 +433,123 @@ void stepMeteors() {
   }
 }
 
+// ------------------------------------------------------------- fireworks --
+struct Rocket { float x, y, vy; int fuse; u32 hue; int on; };
+Rocket g_rk[16];
+
+inline void sparkAt(float x, float y, float vx, float vy, u32 hue, u32 life) {
+  if (g_nf >= MAXF) return;
+  g_fl[g_nf++] = {x, y, vx, vy, (u32)SPARK | ((hue & 15u) << 12) | ((rnd() & 15u) << 8) | (life << 16)};
+}
+
+void launchRocket(int tx, int ty) {
+  for (int k = 0; k < 16; ++k) {
+    Rocket& r = g_rk[k];
+    if (r.on) continue;
+    int y0 = imax(ty + 1, 0);
+    while (y0 < H - 1 && mat(g_cells[y0 * W + tx]) == EMPTY) ++y0;
+    const float rise = (float)(y0 - ty) + 40.f;
+    r.x = (float)tx + 0.5f; r.y = (float)y0;
+    r.vy = -fsqrt(2.f * 0.06f * rise);
+    r.fuse = (int)(-r.vy / 0.06f);
+    r.hue = rnd() & 15u;
+    r.on = 1;
+    return;
+  }
+}
+
+void burst(Rocket& r) {
+  const int n = 320 + (int)(rnd() % 220);
+  const u32 hue2 = (r.hue + 3 + (rnd() % 6)) & 15u;
+  const float power = 2.4f + frand() * 1.6f;
+  for (int i = 0; i < n; ++i) {
+    float ux, uy, l2;
+    do { ux = frand() * 2.f - 1.f; uy = frand() * 2.f - 1.f; l2 = ux * ux + uy * uy; } while (l2 > 1.f || l2 < 0.01f);
+    const float l = fsqrt(l2), sp = power * (0.75f + 0.25f * frand());
+    sparkAt(r.x, r.y, ux / l * sp, uy / l * sp, (i & 1) ? r.hue : hue2, 60 + (rnd() % 50));
+  }
+  addFlash((int)r.x, (int)r.y, 60);
+  r.on = 0;
+}
+
+void stepRockets() {
+  for (int k = 0; k < 16; ++k) {
+    Rocket& r = g_rk[k];
+    if (!r.on) continue;
+    r.y += r.vy; r.vy += 0.06f;
+    for (int j = 0; j < 3; ++j)
+      sparkAt(r.x + (frand() - 0.5f), r.y + frand() * 2.f, (frand() - 0.5f) * 0.6f, 0.4f + frand() * 0.6f, 10, 10 + (rnd() % 12));
+    if (--r.fuse <= 0) burst(r);
+  }
+}
+
+// -------------------------------------------------------------- lightning --
+struct Bolt { int n, life; u16 px[2048], py[2048]; };
+Bolt g_bolt;
+
+inline void boltPoint(int x, int y) {
+  if (g_bolt.n < 2048 && inside(x, y)) { g_bolt.px[g_bolt.n] = (u16)x; g_bolt.py[g_bolt.n] = (u16)y; ++g_bolt.n; }
+}
+
+void strike(int tx, int ty) {
+  g_bolt.n = 0;
+  int x = tx + (int)(rnd() % 61) - 30, y = 0, hitX = -1, hitY = -1;
+  int branchAt = (int)(rnd() % (unsigned)imax(1, ty)) ;
+  while (y < H) {
+    const int remain = imax(1, ty - y);
+    int drift = (tx - x) * 2 / remain;
+    if (drift > 2) drift = 2; if (drift < -2) drift = -2;
+    const int nx = imin(W - 1, imax(0, x + drift + (int)(rnd() % 5) - 2));
+    for (int xx = imin(x, nx); xx <= imax(x, nx); ++xx) boltPoint(xx, y);
+    x = nx; ++y;
+    if (y == branchAt) {            // one side branch for looks
+      int bx = x, by = y, dir = (rnd() & 1) ? 1 : -1;
+      for (int s = 0; s < 60 && by < H; ++s) { bx += dir * (int)(rnd() % 3); by += 1; boltPoint(bx, by); }
+    }
+    if (y < H && y >= ty - 2 && mat(g_cells[y * W + x]) != EMPTY && g_kind[mat(g_cells[y * W + x])] != 4) { hitX = x; hitY = y; break; }
+    if (y < H && y < ty - 2 && mat(g_cells[y * W + x]) != EMPTY && g_kind[mat(g_cells[y * W + x])] != 4 && mat(g_cells[y * W + x]) != WATER) { hitX = x; hitY = y; break; }
+  }
+  g_bolt.life = 9;
+  addFlash(tx, imax(0, ty / 2), imax(W, H) / 3);
+  if (hitX < 0) return;
+  // Electricity runs through water and boils it; everything else gets a blast.
+  const u32 hm = mat(g_cells[hitY * W + hitX]);
+  if (hm == WATER) {
+    const int R = 30;
+    for (int y2 = hitY - R; y2 <= hitY + R; ++y2)
+      for (int x2 = hitX - R; x2 <= hitX + R; ++x2)
+        if (inside(x2, y2) && mat(g_cells[y2 * W + x2]) == WATER &&
+            (x2 - hitX) * (x2 - hitX) + (y2 - hitY) * (y2 - hitY) <= R * R && chance(9000))
+          put(x2, y2, spawn(STEAM));
+  }
+  explode(hitX, hitY, 6, 4.f);
+}
+
+// --------------------------------------------------------------- volcano --
+int g_ventX = -1, g_ventW = 6;
+u32 g_ventNext = 0, g_ventUntil = 0;
+
+void stepVolcano() {
+  if (g_ventX < 0) return;
+  if (g_frame >= g_ventNext && g_frame > g_ventUntil) {
+    g_ventUntil = g_frame + 70 + (rnd() % 50);
+    g_ventNext = g_ventUntil + 360 + (rnd() % 300);
+    addFlash(g_ventX, H / 2, H / 3);
+  }
+  if (g_frame > g_ventUntil) return;
+  for (int k = 0; k < 14; ++k) {
+    const int x = g_ventX + (int)(rnd() % (unsigned)(2 * g_ventW + 1)) - g_ventW;
+    if ((unsigned)x >= (unsigned)W) continue;
+    for (int y = 0; y < H; ++y) {
+      const u32 t = mat(g_cells[y * W + x]);
+      if (t == EMPTY || g_kind[t] == 4) continue;
+      if (t == WATER || t == ICE) { put(x, y, spawn(STEAM)); continue; }   // water on top boils off
+      if (t == LAVA) launch(x, y, (frand() - 0.5f) * 3.6f, -(5.5f + frand() * 4.f));
+      break;
+    }
+  }
+}
+
 // Light a flammable neighbour. Returns true if it caught.
 bool ignite(int x, int y, u32 m) {
   if (!chance((u32)g_flammable[m] << 8)) return false;
@@ -456,6 +606,21 @@ void updatePowder(int x, int y, u32 c, u32 m) {
 void updateLiquid(int x, int y, u32 c, u32 m) {
   int spread = 5;
   if (m == OIL) spread = 3;
+  if (m == ACID) {
+    // Acid eats whatever it touches, stone slowly, and is used up doing it.
+    for (int k = 0; k < 4; ++k) {
+      int nx = x + NX[k], ny = y + NY[k];
+      if (!inside(nx, ny)) continue;
+      u32 n = mat(g_cells[ny * W + nx]);
+      if (n == EMPTY || n == ACID || g_kind[n] == 4) continue;
+      u32 p = (n == STONE || n == GRAVEL) ? 500u : (n == LAVA ? 0u : 4500u);
+      if (p && chance(p)) {
+        put(nx, ny, chance(18000) ? spawn(SMOKE) : 0u);
+        if (chance(20000)) { put(x, y, chance(20000) ? spawn(SMOKE) : 0u); return; }
+      }
+      wake(x, y);
+    }
+  }
   if (m == LAVA) {
     // Lava cools into stone where it meets water, and lights what it touches.
     for (int k = 0; k < 4; ++k) {
@@ -597,6 +762,21 @@ void updatePlant(int x, int y) {
   }
 }
 
+void updateIce(int x, int y) {
+  for (int k = 0; k < 4; ++k) {
+    int nx = x + NX[k], ny = y + NY[k];
+    if (!inside(nx, ny)) continue;
+    u32 n = mat(g_cells[ny * W + nx]);
+    if (n == FIRE || n == LAVA || n == EMBER) {          // melts
+      if (chance(5000)) { put(x, y, spawn(WATER)); return; }
+      wake(x, y);
+    } else if (n == WATER) {                             // spreads frost into still water
+      wake(x, y);
+      if (chance(160)) put(nx, ny, spawn(ICE));
+    }
+  }
+}
+
 inline void updateCell(int x, int y) {
   u32 c = g_cells[y * W + x];
   u32 m = mat(c);
@@ -605,10 +785,15 @@ inline void updateCell(int x, int y) {
   switch (g_kind[m]) {
     case 2: updatePowder(x, y, c, m); break;
     case 3: updateLiquid(x, y, c, m); break;
-    case 4: if (m == FIRE) updateFire(x, y, c); else updateGas(x, y, c, m); break;
+    case 4:
+      if (m == FIRE) updateFire(x, y, c);
+      else if (m == SPARK) put(x, y, 0u);
+      else updateGas(x, y, c, m);
+      break;
     default:
       if (m == EMBER) updateEmber(x, y, c);
       else if (m == PLANT) updatePlant(x, y);
+      else if (m == ICE) updateIce(x, y);
       break;
   }
 }
@@ -645,6 +830,9 @@ void clearAll() {
   g_nf = 0;
   for (int k = 0; k < 4; ++k) g_met[k].on = 0;
   for (int k = 0; k < 32; ++k) g_flash[k].life = 0;
+  for (int k = 0; k < 16; ++k) g_rk[k].on = 0;
+  g_bolt.life = 0; g_hole = 0;
+  g_ventX = -1;
   g_autoAt = 0;
 }
 
@@ -710,6 +898,10 @@ void buildValley(u32 seed) {
   // A lake on the left, a lava pool on the right, each in a stone-lined bowl.
   digBowl(lake0, lake1, 0.88f, WATER, seed);
   digBowl(lava0, lava1, 0.85f, LAVA, seed);
+  g_ventX = (int)((lava0 + lava1) * 0.5f * fw);
+  g_ventW = imax(4, W / 150);
+  g_ventNext = g_frame + 260;
+  g_ventUntil = 0;
 
   // Wooden hut with a powder keg inside, sitting on a stone slab.
   int hx0 = (int)(fw * 0.44f), hx1 = (int)(fw * 0.58f);
@@ -811,6 +1003,13 @@ u32 colorOf(u32 c, int x, int y, u32& gr, u32& gg, u32& gb) {
       if (l < 40) a = a * l / 40;
       return (base & 0x00FFFFFFu) | (a << 24);
     }
+    case SPARK: {
+      const u32 base = g_sparkPal[(shade(c) >> 4) & 15u];
+      u32 l = life(c); if (l > 24) l = 24;
+      const u32 r = (base & 255) * l / 24, g = ((base >> 8) & 255) * l / 24, b = ((base >> 16) & 255) * l / 24;
+      gr = r; gg = g; gb = b;
+      return rgba((int)r, (int)g, (int)b, 255);
+    }
     default:
       return g_pal[m][shade(c) >> 4];
   }
@@ -891,7 +1090,11 @@ __attribute__((export_name("step"))) void step() {
   }
   if (g_autoAt && g_frame >= g_autoAt) { launchMeteor(g_autoX, g_autoY); g_autoAt = 0; }
   stepMeteors();
+  stepRockets();
+  stepVolcano();
   stepFliers();
+  if (g_hole) --g_hole;
+  if (g_bolt.life) --g_bolt.life;
 }
 
 // Draw a disc of material. Solids overwrite anything but stone; loose
@@ -946,8 +1149,12 @@ __attribute__((export_name("render"))) void render() {
     if (f.y < 0.f) continue;
     u32 gr = 0, gg = 0, gb = 0;
     const u32 col = colorOf(f.c, (int)f.x, (int)f.y, gr, gg, gb) | 0xFF000000u;
-    for (int t = 0; t < 2; ++t) {
-      const int x = (int)(f.x - f.vx * 0.5f * (float)t), y = (int)(f.y - f.vy * 0.5f * (float)t);
+    const bool spark = mat(f.c) == SPARK;
+    if (spark) { gr *= 3; gg *= 3; gb *= 3; }
+    const int trail = spark ? 4 : 2;
+    for (int t = 0; t < trail; ++t) {
+      const float back = spark ? 0.8f : 0.5f;
+      const int x = (int)(f.x - f.vx * back * (float)t), y = (int)(f.y - f.vy * back * (float)t);
       if (!inside(x, y)) continue;
       g_pixels[y * W + x] = col;
       if (gr | gg | gb) {
@@ -970,6 +1177,31 @@ __attribute__((export_name("render"))) void render() {
         g_pixels[y * W + x] = rgba(255, clamp255(120 + t / 2), clamp255(t / 3));
         u32* g = g_glowA + ((y >> GSHIFT) * GW + (x >> GSHIFT)) * 3;
         g[0] += 900; g[1] += 420; g[2] += 120;
+      }
+  }
+  if (g_bolt.life) {
+    const u32 hot = (u32)g_bolt.life * 28u;
+    for (int k = 0; k < g_bolt.n; ++k) {
+      const int x = g_bolt.px[k], y = g_bolt.py[k];
+      g_pixels[y * W + x] = (g_bolt.life & 1) ? rgba(255, 255, 255) : rgba(200, 220, 255);
+      u32* g = g_glowA + ((y >> GSHIFT) * GW + (x >> GSHIFT)) * 3;
+      g[0] += hot; g[1] += hot; g[2] += hot * 3 / 2;
+    }
+  }
+  if (g_hole) {
+    const int hx = (int)g_hx, hy = (int)g_hy, r = 7;
+    for (int y = hy - r; y <= hy + r; ++y)
+      for (int x = hx - r; x <= hx + r; ++x)
+        if (inside(x, y) && (x - hx) * (x - hx) + (y - hy) * (y - hy) <= r * r) g_pixels[y * W + x] = rgba(0, 0, 0);
+    const int gx = hx >> GSHIFT, gy = hy >> GSHIFT;
+    const u32 pulse = 400u + ((g_frame * 9u) & 255u);
+    for (int y = gy - 8; y <= gy + 8; ++y)
+      for (int x = gx - 8; x <= gx + 8; ++x) {
+        if (x < 0 || y < 0 || x >= GW || y >= GH) continue;
+        const int d2 = (x - gx) * (x - gx) + (y - gy) * (y - gy);
+        if (d2 < 3 || d2 > 64) continue;
+        u32* g = g_glowA + (y * GW + x) * 3;
+        g[0] += pulse * 2 / 3; g[1] += pulse / 4; g[2] += pulse * 3 / 2;
       }
   }
   for (int k = 0; k < 32; ++k) {
@@ -1014,6 +1246,29 @@ __attribute__((export_name("fling"))) void fling(int cx, int cy, int r, float vx
 }
 
 __attribute__((export_name("meteor"))) void meteor(int x, int y) { launchMeteor(x, imax(0, y)); }
+__attribute__((export_name("firework"))) void firework(int x, int y) { if (inside(x, imax(0, y))) launchRocket(x, imax(0, y)); }
+__attribute__((export_name("lightning"))) void lightning(int x, int y) { if (inside(x, y)) strike(x, y); }
+
+// Hold a black hole at (x,y): loose material within r is torn out of the
+// grid and spirals in. Call once per step while the pointer is held.
+__attribute__((export_name("blackhole"))) void blackhole(int cx, int cy, int r) {
+  if (!inside(cx, cy)) return;
+  g_hx = (float)cx + 0.5f; g_hy = (float)cy + 0.5f; g_hole = 2; g_holeR = r;
+  for (int y = cy - r; y <= cy + r; ++y)
+    for (int x = cx - r; x <= cx + r; ++x) {
+      if (!inside(x, y)) continue;
+      const int dx = x - cx, dy = y - cy, d2 = dx * dx + dy * dy;
+      if (d2 > r * r || d2 == 0) continue;
+      const u32 m = mat(g_cells[y * W + x]);
+      if (!(g_kind[m] == 2 || g_kind[m] == 3 || m == EMBER || m == FIRE || m == SMOKE || m == STEAM)) continue;
+      const u32 p = (u32)(9000 * (r * r - d2) / (r * r)) + 300;
+      if (!chance(p)) continue;
+      const float d = fsqrt((float)d2);
+      const float tx = -(float)dy / d, ty = (float)dx / d;      // swirl
+      launch(x, y, tx * 2.2f - (float)dx / d * 0.6f, ty * 2.2f - (float)dy / d * 0.6f);
+    }
+}
+__attribute__((export_name("eaten"))) u32 eaten() { return g_eaten; }
 __attribute__((export_name("fliers"))) int fliers() { return g_nf; }
 
 // Pour a material across the whole top edge for a number of steps.
